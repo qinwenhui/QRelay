@@ -629,6 +629,23 @@ impl Runtime {
             None => info!("    角色: 独立节点（未配置灾备复制）"),
         }
 
+        info!("  [Dr 灾备成员声明]");
+        if !self.config.dr.standbys.is_empty() {
+            info!(
+                "    本节点是主备复制中的主：standby = {:?}（只接受列表内地址的围栏）",
+                self.config.dr.standbys
+            );
+            if self.config.replication.is_none() {
+                info!("    cluster_id: {}", self.config.dr.cluster_id);
+            }
+        } else if self.config.replication.is_some() {
+            info!("    围栏来源未限制（dr.standbys 为空）——建议配置或启用认证");
+        } else {
+            info!(
+                "    未参与主备复制：拒绝一切围栏请求（本节点若是灾备主节点，请配置 dr.standbys）"
+            );
+        }
+
         info!("  [Retention 配置]");
         info!(
             "    最大保留时间: {} 天",
@@ -704,6 +721,9 @@ pub struct MessageHandler {
     quota: Arc<crate::quota::QuotaManager>,
     /// 灾备配置（v0.9）：Promote 消息触发提升时需要（fence 老主的地址/token）
     repl_cfg: Option<crate::config::ReplicationConfig>,
+    /// 灾备成员声明（`dr.standbys` 解析后的 IP）：非空 = 本节点是主备复制中的主，
+    /// 只接受列表内地址发起的围栏（Demote）；与 repl_cfg 都为空 = 独立单机，拒绝围栏
+    dr_standbys: Vec<std::net::IpAddr>,
     /// 本节点对外地址（server.bind_address，Demote.new_primary 信息字段）
     advertise_addr: String,
     /// Span 应答协商会话：协商过的连接地址集合——其二进制
@@ -748,6 +768,11 @@ impl MessageHandler {
         disk_guard.log_startup();
 
         // v0.9：集群角色裁决（cluster.meta + replication 配置，见 cluster.rs 表）
+        // 灾备成员声明（dr.standbys）：主节点用它声明备节点；standby / 由 standby
+        // 提升而来的节点凭 replication 段即为主备成员
+        let dr_standbys = config.dr.standby_ips();
+
+        // cluster_id：有 replication 段取其值，否则取 dr.cluster_id（缺省同为 "default"）
         let cluster = Arc::new(crate::cluster::ClusterState::load(
             &config.storage.data_dir,
             config.replication.is_some(),
@@ -755,7 +780,7 @@ impl MessageHandler {
                 .replication
                 .as_ref()
                 .map(|r| r.cluster_id.as_str())
-                .unwrap_or("default"),
+                .unwrap_or(config.dr.cluster_id.as_str()),
         ));
 
         // v0.9：配额（未配置 quotas 段 = 完全不启用）
@@ -779,6 +804,7 @@ impl MessageHandler {
             cluster,
             quota,
             repl_cfg: config.replication.clone(),
+            dr_standbys,
             advertise_addr: config.server.bind_address.clone(),
             span_sessions: std::sync::Mutex::new(std::collections::HashSet::new()),
         })
@@ -1184,7 +1210,7 @@ impl MessageHandler {
                     "[Demote] 收到仲裁降级指令: cluster_id={}, term={}, new_primary={}",
                     cluster_id, term, new_primary
                 );
-                self.handle_demote(cluster_id, *term, new_primary).await
+                self.handle_demote(addr, cluster_id, *term, new_primary).await
             }
         }
     }
@@ -1375,16 +1401,42 @@ impl MessageHandler {
         }))
     }
 
-    /// 仲裁降级（v0.9）：校验 cluster_id 与 term，过则本节点转 fenced
+    /// 仲裁降级（v0.9）：校验成员身份、来源、cluster_id 与 term，过则本节点转 fenced
     /// （写闸关闭、读不受影响、状态落盘跨重启）。DemoteOk 恒回（拒绝
     /// 也是应答——调用方据此区分"过时/错集群"与"未送达"）。
+    ///
+    /// 围栏是跨重启的写闸，只对声明过的主备成员生效（`addr` = 发起连接的对端地址）：
+    /// 1. 本节点既无 replication 段也没配 `dr.standbys` = 独立单机 → 拒绝。此前这里
+    ///    只认 cluster_id 与 term，而独立单机的 cluster_id 就是缺省值 "default"——
+    ///    任何客户端一条 Demote 就能让它停止写入；
+    /// 2. 配了 `dr.standbys` 的节点只接受列表内地址发起的围栏。
     async fn handle_demote(
         &self,
+        addr: &str,
         cluster_id: &str,
         term: i64,
         new_primary: &str,
     ) -> Result<Option<ServerMessage>> {
         use crate::cluster::FenceOutcome;
+
+        let reject = |reason: &str| {
+            tracing::warn!(
+                "[Demote] 拒绝围栏（{}）：来源 {}，cluster_id='{}'，term={}，new_primary={}",
+                reason, addr, cluster_id, term, new_primary
+            );
+            ServerMessage::DemoteOk {
+                accepted: false,
+                term: self.cluster.term(),
+                role: self.cluster.role().as_str().to_string(),
+            }
+        };
+
+        if self.repl_cfg.is_none() && self.dr_standbys.is_empty() {
+            return Ok(Some(reject("本节点未参与主备复制（独立单机）")));
+        }
+        if !self.dr_standbys.is_empty() && !self.demote_source_allowed(addr) {
+            return Ok(Some(reject("来源不在 dr.standbys 列表内")));
+        }
 
         if cluster_id != self.cluster.cluster_id() {
             tracing::warn!(
@@ -1413,6 +1465,15 @@ impl MessageHandler {
             term: self.cluster.term(),
             role: self.cluster.role().as_str().to_string(),
         }))
+    }
+
+    /// 围栏来源是否在 `dr.standbys` 内：比对 TCP 对端地址的 IP（端口不限）。
+    /// 对端地址由内核给出，消息体里的 `new_primary` 只是信息字段、可以伪造，不参与判定
+    fn demote_source_allowed(&self, addr: &str) -> bool {
+        addr.parse::<std::net::SocketAddr>()
+            .ok()
+            .map(|s| crate::config::canonical_ip(s.ip()))
+            .map_or(false, |ip| self.dr_standbys.contains(&ip))
     }
 
     /// 生产路径公共前置：topic 名校验（名字拼入存储路径）、
@@ -2383,6 +2444,7 @@ mod tests {
             )),
             quota: Arc::new(crate::quota::QuotaManager::new(None)),
             repl_cfg: None,
+            dr_standbys: Vec::new(),
             advertise_addr: "127.0.0.1:0".to_string(),
             span_sessions: std::sync::Mutex::new(std::collections::HashSet::new()),
         };
@@ -2856,6 +2918,7 @@ mod tests {
             )),
             quota: Arc::new(crate::quota::QuotaManager::new(None)),
             repl_cfg: None,
+            dr_standbys: Vec::new(),
             advertise_addr: "127.0.0.1:0".to_string(),
             span_sessions: std::sync::Mutex::new(std::collections::HashSet::new()),
         };

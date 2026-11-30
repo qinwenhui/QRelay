@@ -11,7 +11,7 @@ JSON 在一两百行内写出可用的生产者和消费者——协议是刻意
 | 只想先跑通看效果 | 仓库里的完整参考实现 [`sdk/examples/raw_protocol.rs`](../sdk/examples/raw_protocol.rs)（不依赖 SDK，约 200 行） |
 
 逐字段的协议规格在[传输协议](./02-protocol.md)，本文不重复它，只讲**怎么用**和
-**容易踩的坑**。下文所有行为都对着 1.0.0 服务端验证过。
+**容易踩的坑**。下文所有行为都对着 1.0 服务端验证过。
 
 ## 1. 接入方式一览
 
@@ -428,7 +428,8 @@ async fn consume(addr: &str, token: Option<&str>, want: usize) -> Result<()> {
   层换成 TLS。用系统信任链校验证书；自签证书的跳过校验选项只应用于测试。
 
 > **不启用认证意味着完全信任网络**：能连上端口的任何客户端都可以执行全部操作，包括
-> 建题、压实、主备提升与围栏这类管理操作。请只在受信网络内不启用认证。
+> 建题、压实、主备提升这类管理操作（围栏只对声明了备节点的灾备主节点生效，见
+> [灾备与仲裁](./07-disaster-recovery.md)）。请只在受信网络内不启用认证。
 
 ## 7. 可选能力
 
@@ -575,7 +576,7 @@ key 是 `i32 长度（-1 = 无）+ 字节`；value 是 `u32 长度 + 原始字�
 
 ```toml
 [dependencies]
-qrelay-sdk = { git = "https://github.com/qinwenhui/QRelay", tag = "v1.0.0" }
+qrelay-sdk = { git = "https://github.com/qinwenhui/QRelay", tag = "v1.0.1" }
 tokio = { version = "1", features = ["full"] }
 ```
 

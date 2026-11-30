@@ -270,6 +270,65 @@ fn default_fetch_max_bytes() -> i32 {
     4 * 1024 * 1024
 }
 
+/// 灾备成员声明（可选）：本节点是主备复制中的**主**（被 standby 拉取的一侧）时配置。
+///
+/// pull 复制里主节点不需要 `replication` 段，服务端此前无从区分"灾备主节点"与
+/// "独立单机"——任何客户端发一条 Demote 都能把节点变成只读且跨重启保持（未启用
+/// 认证时也不例外）。现在只有声明过的主备成员才接受围栏：
+/// - 配置了 `replication`（本节点是 standby，或由 standby 提升而来）；或
+/// - 配置了本段的 `standbys`（本节点是主）。
+///
+/// 两者都没有 = 独立单机，不属于任何主备关系，拒绝一切 Demote。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DrConfig {
+    /// 本节点的 standby 地址列表：IP 或 IP:端口（只比对 IP，不支持主机名）。
+    /// 配置后只有列表内地址发起的围栏（Demote）会被接受；为空 = 不限来源
+    /// （只建议在启用认证时留空——ACL `admin:cluster:*` 已经限制了谁能围栏）
+    #[serde(default)]
+    pub standbys: Vec<String>,
+    /// 集群标识：须与 standby 的 `replication.cluster_id` 一致；缺省 "default"
+    #[serde(default = "default_cluster_id")]
+    pub cluster_id: String,
+}
+
+impl Default for DrConfig {
+    fn default() -> Self {
+        DrConfig {
+            standbys: Vec::new(),
+            cluster_id: default_cluster_id(),
+        }
+    }
+}
+
+impl DrConfig {
+    /// `standbys` 解析出的 IP 列表（无法解析的条目由 `validate()` 在启动时报错，
+    /// 这里跳过——直接构造 handler 的测试路径不经过校验，不能 panic）
+    pub fn standby_ips(&self) -> Vec<std::net::IpAddr> {
+        self.standbys.iter().filter_map(|s| parse_host_ip(s)).collect()
+    }
+}
+
+/// IPv4 映射的 IPv6 地址归一成 IPv4（双栈监听上，回环对端可能显示为 ::ffff:127.0.0.1）
+pub(crate) fn canonical_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map_or(std::net::IpAddr::V6(v6), std::net::IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+/// 解析 `dr.standbys` 的一条：接受 `10.0.0.13`、`10.0.0.13:15367`、`::1`、
+/// `[::1]:15367`，只取 IP。不接受主机名——来源校验比对的是 TCP 对端地址，
+/// 解析主机名会引入 DNS 依赖与被解析结果欺骗的可能
+pub(crate) fn parse_host_ip(entry: &str) -> Option<std::net::IpAddr> {
+    let e = entry.trim();
+    if let Ok(ip) = e.parse::<std::net::IpAddr>() {
+        return Some(canonical_ip(ip));
+    }
+    e.parse::<std::net::SocketAddr>().ok().map(|s| canonical_ip(s.ip()))
+}
+
 /// 配额配置（v0.9，可选）：按 principal 的生产/消费字节速率限制。
 /// 不配置 = 完全不启用（热路径零开销）。
 ///
@@ -317,6 +376,10 @@ pub struct Config {
     /// 配额（v0.9）：按 principal 的生产/消费速率限制
     #[serde(default)]
     pub quotas: Option<QuotasConfig>,
+    /// 灾备成员声明：本节点是主备复制中的主（被 standby 拉取的一侧）时，
+    /// 用 `dr.standbys` 声明备节点——只有声明过的主备成员才接受围栏（Demote）
+    #[serde(default)]
+    pub dr: DrConfig,
 }
 
 impl Config {
@@ -429,6 +492,20 @@ impl Config {
             }
         }
 
+        // 灾备成员声明：standbys 必须是字面 IP（或 IP:端口）——来源校验比对 TCP 对端
+        // 地址，主机名解析不了就没有防护意义；拼错的条目在启动时一次报出
+        for s in &self.dr.standbys {
+            if parse_host_ip(s).is_none() {
+                problems.push(format!(
+                    "dr.standbys 中的 '{}' 不是合法 IP 地址（写 10.0.0.13 或 10.0.0.13:15367；不支持主机名）",
+                    s
+                ));
+            }
+        }
+        if self.dr.cluster_id.trim().is_empty() {
+            problems.push("dr.cluster_id 不能为空".to_string());
+        }
+
         if let Some(q) = &self.quotas {
             let check_quota = |name: &str, p: &PrincipalQuota, out: &mut Vec<String>| {
                 if p.produce_bytes_per_sec == Some(0) || p.fetch_bytes_per_sec == Some(0) {
@@ -525,6 +602,8 @@ static REPLICATION_FIELDS: &[(&str, Node)] = &[
     ("failover_max_lag_msgs", Node::Leaf),
 ];
 
+static DR_FIELDS: &[(&str, Node)] = &[("standbys", Node::Leaf), ("cluster_id", Node::Leaf)];
+
 static QUOTA_DIMENSIONS: &[(&str, Node)] = &[
     ("produce_bytes_per_sec", Node::Leaf),
     ("fetch_bytes_per_sec", Node::Leaf),
@@ -544,6 +623,7 @@ static TOP_FIELDS: &[(&str, Node)] = &[
     ("metrics", Node::Map(METRICS_FIELDS)),
     ("replication", Node::Map(REPLICATION_FIELDS)),
     ("quotas", Node::Map(QUOTAS_FIELDS)),
+    ("dr", Node::Map(DR_FIELDS)),
 ];
 
 /// 扫描 YAML 文本中的未知字段，返回路径列表（如 `storage.segment_szie`）。
@@ -762,6 +842,57 @@ quotas:
       fetch_bytes_per_sec: 209715200
 "#;
         assert_eq!(unknown_field_paths(yaml), Vec::<String>::new());
+    }
+
+    /// 灾备成员声明：缺省 = 不参与（独立单机）；standbys 接受 IP / IP:端口，主机名由
+    /// validate() 报错；dr 段的字段在已知字段树里（不触发未知字段告警）
+    #[test]
+    fn test_dr_config_defaults_parsing_and_validation() {
+        let base = r#"
+server:
+  bind_address: "127.0.0.1:15367"
+  max_connections: 100
+storage:
+  data_dir: "/tmp/qrelay"
+  segment_size: 1073741824
+"#;
+        // 缺省：未声明任何 standby，cluster_id 取缺省
+        let config: Config = serde_yaml::from_str(base).unwrap();
+        assert!(config.dr.standbys.is_empty());
+        assert_eq!(config.dr.cluster_id, "default");
+        assert!(config.validate().is_ok());
+
+        // IP、IP:端口、IPv6、IPv4 映射地址都被接受并归一
+        let yaml = format!(
+            "{base}dr:\n  standbys: [\"10.0.0.13\", \"10.0.0.14:15367\", \"::1\", \
+             \"[::1]:15367\", \"[::ffff:10.0.0.15]:1\"]\n  cluster_id: \"prod-a\"\n"
+        );
+        assert_eq!(
+            unknown_field_paths(&yaml),
+            Vec::<String>::new(),
+            "dr 段字段应全部已知"
+        );
+        let config: Config = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(config.dr.cluster_id, "prod-a");
+        assert!(config.validate().is_ok());
+        let ips: Vec<String> = config
+            .dr
+            .standby_ips()
+            .iter()
+            .map(|i| i.to_string())
+            .collect();
+        assert_eq!(ips, ["10.0.0.13", "10.0.0.14", "::1", "::1", "10.0.0.15"]);
+
+        // 主机名 / 乱写 → validate 报错并指出条目；空 cluster_id 报错
+        let yaml = format!(
+            "{base}dr:\n  standbys: [\"standby-1.example\", \"10.0.0.13/24\"]\n  cluster_id: \"\"\n"
+        );
+        let config: Config = serde_yaml::from_str(&yaml).unwrap();
+        let problems = config.validate().unwrap_err();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("standby-1.example")));
+        assert!(problems.iter().any(|p| p.contains("10.0.0.13/24")));
+        assert!(problems.iter().any(|p| p.contains("dr.cluster_id")));
     }
 
     #[test]

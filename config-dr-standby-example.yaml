@@ -1,6 +1,12 @@
-# 灾备 standby 节点配置示例（v0.7.0）
+# 灾备 standby 节点配置示例
 # 复制：以普通消费者身份从 primary 拉取全量日志（见 docs/07-disaster-recovery.md）
-# 提升（failover）：删除 replication: 段重启即成独立主
+# 提升（failover）：`qrelay-cli --address <本机:端口> failover`（计划内切换），
+#   或 failover: auto 时 primary 失联超时自动提升
+#
+# primary 侧不需要 replication 段，但必须声明备节点才接受围栏
+# （否则提升后老主仍在接受写入）。primary 的配置里加：
+#   dr:
+#     standbys: ["10.0.0.13"]      # 本备节点的地址（IP 或 IP:端口）
 
 server:
   bind_address: "0.0.0.0:16379"
@@ -8,8 +14,8 @@ server:
   # TLS 双监听可选（与主库同构）：
   # tls:
   #   bind_address: "0.0.0.0:16479"
-  #   cert_path: "certs/server.crt"
-  #   key_path: "certs/server.key"
+  #   cert_file: "certs/server.crt"
+  #   key_file: "certs/server.key"
 
 storage:
   data_dir: "/var/lib/qrelay-standby"
@@ -27,11 +33,9 @@ retention:
 # auth:
 #   enabled: true
 #   tokens:
-#     - name: "consumer-a"
-#       token: "change-me-standby-token"
-#   acl:
-#     - "read:topic:*"
-#     - "all:group:*"
+#     - token: "change-me-consumer-token"
+#       principal: "consumer-app"
+#       allow: ["read:topic:*", "read:group:*", "write:group:*"]
 
 log:
   level: "info"

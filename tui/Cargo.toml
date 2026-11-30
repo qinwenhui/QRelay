@@ -1,6 +1,6 @@
 [package]
 name = "qrelay-tui"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 authors = ["qinwh"]
 description = "QRelay TUI - 运维监控终端界面（ratatui）：总览/Topic/消费组/事件流"

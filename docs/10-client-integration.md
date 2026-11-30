@@ -44,7 +44,7 @@
 
 ```toml
 [dependencies]
-qrelay-sdk = { git = "https://github.com/qinwenhui/QRelay", tag = "v1.0.0" }
+qrelay-sdk = { git = "https://github.com/qinwenhui/QRelay", tag = "v1.0.1" }
 ```
 
 ```rust

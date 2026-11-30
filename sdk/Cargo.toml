@@ -1,6 +1,6 @@
 [package]
 name = "qrelay-sdk"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 authors = ["qinwh"]
 description = "QRelay 官方 Rust 客户端 SDK——生产者/消费者/管理面，二进制热路径 + 长轮询 + 自动提交 + 可选 LZ4 传输压缩"

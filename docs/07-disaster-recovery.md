@@ -12,7 +12,8 @@
                                                      消费者 ◀──FETCH──── standby（接管后）
 ```
 
-- **primary 零改动零配置**：不知道自己被复制，性能与单机无异。
+- **primary 复制路径零改动**：只多一段 `dr.standbys` 声明自己的备节点（用于接受围栏，见 §3），
+  不知道自己被复制，性能与单机无异。
 - **standby 是普通消费者**：内置复制任务以 `__replicator` 消费组独占全部分区，完全复用现有协议与热路径（二进制 FETCH），无复制专用代码侵入服务端。
 - **复制位点 = 本地日志水位**：FETCH 永远从本地 `latest+1` 起，无需独立位点文件；重放天然幂等（按原始 offset 去重前缀）。
 
@@ -34,6 +35,26 @@
 8. 分叉检测：primary 水位落后于本地（老主未清数据回接）时告警并拒绝
 
 ## 3. 配置
+
+两侧都要配置：**primary 侧**用 `dr` 段声明自己的备节点，**standby 侧**配置 `replication` 段。
+
+**primary 侧**（声明备节点；完整示例见 `config-dr-standby-example.yaml` 顶部注释）：
+
+```yaml
+dr:
+  standbys: ["10.0.0.13"]        # 备节点地址（IP 或 IP:端口，只比对 IP；不支持主机名）
+  # cluster_id: "default"   # 须与 standby 的 replication.cluster_id 一致
+```
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `standbys` | 无 | 本节点的备节点地址列表。配置后只有列表内地址发起的围栏（`Demote`）会被接受；留空 = 不限来源（仅建议在启用认证时留空） |
+| `cluster_id` | default | 与 standby 的 `replication.cluster_id` 对照 |
+
+> **围栏只对声明过的主备成员生效**：配置了 `replication`（standby，或由 standby 提升而来），
+> 或配置了 `dr.standbys` 的节点才可能被围栏；两者都没有的节点是独立单机，拒绝一切 `Demote`。
+> **参与灾备的主节点必须配置 `dr.standbys`**——否则切换或提升后老主不会被围栏，仍在接受
+> 写入（应答里 `fenced=false` 并给出提示）。
 
 standby 侧 `config.yaml` 增加一段（完整示例见 `config-dr-standby-example.yaml`）：
 
@@ -68,6 +89,8 @@ replication:
 
 ### 4.1 部署
 
+前提：primary 侧已配置 `dr.standbys` 指向 standby（§3）——否则提升后老主不会被围栏。
+
 1. standby 机器部署同一版本 qrelay 二进制，配置 `server.bind_address`、`storage.data_dir`、`metrics` + `replication:` 段；
 2. 启动 → 日志出现 `[Replication] 拉取节奏: ...` 即正常；
 3. 巡检指标（primary 侧）：`qrelay_consumer_lag{group="__replicator"}` 应稳定在小值（尾随态 = 1 个轮询周期内的量）。
@@ -81,6 +104,8 @@ v0.9 起三种路径，全部走同一提升执行体（term+1 落盘 `cluster.m
 ```
 1. qrelay-cli --address <standby:port> failover -r "planned switchover"
    → PromoteOk{term, fenced}：fenced=true 表示老主已收 Demote 转只读
+     fenced=false = 老主拒绝或未收到围栏（多半是老主的 dr.standbys 没列出备节点地址）：
+     老主仍在接受写入，必须立即处置——先停老主，再按 C 流程重做 standby
 2. 把生产者/消费者切到 standby 地址（DNS/VIP/改配置）
 3. 老主此后写入全拒（1016 只读）；择机按 C 流程重做 standby
 ```
@@ -144,7 +169,7 @@ RPO = 故障瞬间未复制的尾部（稳态下 < 1s，见 §5）；RTO：计�
 
 | cluster.meta | replication 配置 | 角色 | 场景 |
 |--------------|------------------|------|------|
-| 无 | 无 | primary | 独立单机（term 0） |
+| 无 | 无 | primary | 独立单机（term 0），拒绝围栏 |
 | 无 | 有 | standby | 复制中，只读 |
 | primary | 任意 | primary | **已提升节点重启**：忽略 replication 段（告警提示清理），不会"重启变回 standby 死等死主" |
 | fenced | 任意 | fenced | 只读，跨重启保持；恢复走 runbook §4.2C |
@@ -156,15 +181,19 @@ RPO = 故障瞬间未复制的尾部（稳态下 < 1s，见 §5）；RTO：计�
 ### 6.2 提升与围栏
 
 - **提升（promote）**：`term = max(本地 term, 见过的 primary term) + 1`，**先落盘后翻转内存**（落盘失败不提升——宁可保守不越权）；然后尽力围栏老主：新建连接发 `Demote{cluster_id, term, new_primary}`（限时 10s，不阻塞应答太久）。
-- **围栏（fence）**：收到 term **更高**且 cluster_id 匹配的 Demote → 转 fenced（写 1016、读不变）。term 不更高 → 拒（过时/回放，幂等安全）；发给 standby → 拒（NotApplicable）。fence 落盘失败时**仍翻转内存**——与 promote 相反的不对称是有意的：fence 错向安全，promote 错向不越权。
+- **围栏（fence）**：先验成员身份与来源——本节点配置了 `replication`，或 `dr.standbys` 非空且
+  Demote 所在连接的对端 IP 在列表内（消息体里的 `new_primary` 只是信息字段，不参与判定）；
+  再看 cluster_id 匹配、term **更高** → 转 fenced（写 1016、读不变）。独立单机一律拒绝。term 不更高 → 拒（过时/回放，幂等安全）；发给 standby → 拒（NotApplicable）。fence 落盘失败时**仍翻转内存**——与 promote 相反的不对称是有意的：fence 错向安全，promote 错向不越权。
 - **term 传递**：primary 经 `TopicsList.cluster_term` 广播（serde 缺省 0，老 primary 不发该字段——线格式向后兼容）；standby 记录最大值。解决"老主 wipe 后重做 standby、新主再提升"链条中的 term 单调性（本地 meta 已删，但见过老主的 term）。
 - **Promote 消息**（计划内切换入口）：要求本节点是 standby（配置了 replication 段）；已 primary → no-op、fenced → 拒。与自动模式共用提升执行体。ACL `admin:cluster:*`。
 
-> **安全提示**：`Demote` 只校验 cluster_id 与 term。未启用认证时，任何能连上端口的客户端都可以
-> 发出 `Demote` 把一个节点变成只读——包括不在任何主备关系里的独立单机（它的 cluster_id 就是
-> 缺省值 `default`）。因此：对外暴露的部署请启用认证与 ACL（`Demote` 需要 `admin:cluster:*`）。
-> 独立单机如果被误围栏（写入报 1016，`{data_dir}/cluster.meta` 里 role=fenced），确认它确实是
-> 唯一数据副本后：停服务 → 删除 `cluster.meta` → 启动，即恢复为可写，数据不受影响。
+> **安全说明**：围栏只对声明过的主备成员生效——独立单机（没配 `replication` 也没配
+> `dr.standbys`）拒绝一切 `Demote`；配了 `dr.standbys` 的主节点只接受列表内地址发起的围栏。
+> 未启用认证时，能连上备节点端口的客户端仍然可以发出 `Promote` 触发一次切换（备节点随后
+> 以自己的地址去围栏老主）——对外暴露的部署请启用认证与 ACL（`Promote` / `Demote` 需要
+> `admin:cluster:*`）。节点如果被围栏（写入报 1016，`{data_dir}/cluster.meta` 里
+> role=fenced）：独立单机确认自己确实是唯一数据副本后，停服务 → 删除 `cluster.meta` →
+> 启动即可恢复为写，数据不受影响；主备关系里的节点按 §4.2C 处置。
 
 ### 6.3 自动提升判定（`failover: auto`）
 

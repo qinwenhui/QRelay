@@ -59,6 +59,7 @@ async fn start_test_server() -> TestServer {
         auth: qrelay::config::AuthConfig::default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
 
@@ -950,6 +951,7 @@ async fn tcp_auth_flow() {
         },
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let server = start_test_server_with(config, dir).await;
@@ -1235,6 +1237,7 @@ async fn tcp_tls_roundtrip() {
         auth: qrelay::config::AuthConfig::default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let server = start_test_server_with(config, dir).await;
@@ -1378,6 +1381,7 @@ async fn start_server_with_metrics() -> (TestServer, String, tokio::sync::watch:
             bind_address: metrics_addr.clone(),
         }),
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
 
@@ -1935,6 +1939,7 @@ async fn tcp_dlq_acl_derived_name() {
         },
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let server = start_test_server_with(config, dir).await;
@@ -2109,6 +2114,7 @@ impl StandbyNode {
                 failover_timeout_secs,
                 failover_max_lag_msgs,
             }),
+            dr: Default::default(),
             quotas: None,
         };
 
@@ -2474,6 +2480,7 @@ async fn tcp_replication_with_auth() {
         },
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let primary = start_test_server_with(config, dir).await;
@@ -2770,6 +2777,7 @@ async fn tcp_compaction_flow() {
         auth: qrelay::config::AuthConfig::default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let server = start_test_server_with(config, dir).await;
@@ -3142,11 +3150,214 @@ async fn tcp_auto_failover_on_primary_death() {
     let _ = standby.stop_replication().await;
 }
 
+/// 起一个声明了自己是灾备主节点的服务端：`dr.standbys` = 给定地址（只接受这些
+/// 地址发起的围栏），`dr.cluster_id` = 给定集群标识
+async fn start_test_server_as_dr_primary(standbys: &[&str], cluster_id: &str) -> TestServer {
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        server: ServerConfig {
+            bind_address: format!("127.0.0.1:{}", port),
+            max_connections: 0,
+            max_request_bytes: 64 * 1024 * 1024,
+            tls: None,
+        },
+        storage: StorageConfig {
+            data_dir: dir.path().to_str().unwrap().to_string(),
+            segment_size: 1024 * 1024,
+            sync_write: false,
+            index_interval: 100,
+            flush_interval_ms: 0,
+            disk_watermark_percent: 0,
+            compact_interval_secs: 0,
+            compact_delete_retention_ms: 86_400_000,
+        },
+        retention: RetentionConfig::default(),
+        log: LogConfig::default(),
+        auth: qrelay::config::AuthConfig::default(),
+        metrics: None,
+        replication: None,
+        dr: qrelay::config::DrConfig {
+            standbys: standbys.iter().map(|s| s.to_string()).collect(),
+            cluster_id: cluster_id.to_string(),
+        },
+        quotas: None,
+    };
+    start_test_server_with(config, dir).await
+}
+
+/// 一条 Demote 消息（new_primary 只是信息字段）
+fn demote_msg(cluster_id: &str, term: i64) -> ClientMessage {
+    ClientMessage::Demote {
+        cluster_id: cluster_id.into(),
+        term,
+        new_primary: "10.0.0.13:15367".into(),
+    }
+}
+
+/// 围栏只对声明过的主备成员生效：独立单机（既无 replication 也无 dr.standbys）
+/// 拒绝一切 Demote。此前这里只认 cluster_id 与 term，而独立单机的 cluster_id 就是
+/// 缺省值 "default"——任何客户端一条 Demote 都能让它停止写入且跨重启保持
+#[tokio::test]
+async fn tcp_standalone_node_rejects_demote() {
+    let server = start_test_server().await;
+    let mut stream = TcpStream::connect(&server.addr).await.unwrap();
+
+    let produce = || ClientMessage::Produce {
+        acks: 1,
+        topic: "sa".into(),
+        partition: 0,
+        key: None,
+        value: qrelay::protocol::raw_json(&serde_json::json!({ "a": 1 })),
+    };
+    let resp = send_request(&mut stream, produce()).await;
+    assert!(matches!(resp, ServerMessage::ProduceAck { .. }));
+
+    // 缺省 cluster_id / 任意 term 都被拒绝，角色不变
+    for (cluster_id, term) in [("default", 1), ("default", 99), ("", 1)] {
+        let resp = send_request(&mut stream, demote_msg(cluster_id, term)).await;
+        assert!(
+            matches!(
+                &resp,
+                ServerMessage::DemoteOk {
+                    accepted: false,
+                    term: 0,
+                    ref role,
+                } if role == "primary"
+            ),
+            "cluster_id='{}' term={} -> {:?}",
+            cluster_id,
+            term,
+            resp
+        );
+    }
+
+    // 仍然可写；没有落 cluster.meta（从未变成 fenced）
+    let resp = send_request(&mut stream, produce()).await;
+    assert!(matches!(resp, ServerMessage::ProduceAck { offset: 1, .. }));
+    assert!(!server._dir.path().join("cluster.meta").exists());
+}
+
+/// 声明了 standby 的主节点只接受列表内地址的围栏：判定看 TCP 对端地址（消息体里的
+/// new_primary 可以随便写，不参与判定）
+#[tokio::test]
+async fn tcp_demote_only_from_declared_standbys() {
+    // 列表里是别的地址 → 回环来源被拒绝，节点照常可写、不落 cluster.meta
+    let other = start_test_server_as_dr_primary(&["10.0.0.13"], "default").await;
+    let mut s = TcpStream::connect(&other.addr).await.unwrap();
+    let resp = send_request(&mut s, demote_msg("default", 1)).await;
+    assert!(
+        matches!(
+            &resp,
+            ServerMessage::DemoteOk {
+                accepted: false,
+                ref role,
+                ..
+            } if role == "primary"
+        ),
+        "{:?}",
+        resp
+    );
+    let resp = try_produce(&other.addr, "fx", "w", 16).await.unwrap();
+    assert!(matches!(resp, ServerMessage::ProduceAck { .. }));
+    assert!(!other._dir.path().join("cluster.meta").exists());
+
+    // 列表里是本机 → 回环来源的围栏被接受：写 1016、读不变、cluster.meta 落盘
+    let primary = start_test_server_as_dr_primary(&["127.0.0.1"], "default").await;
+    let resp = try_produce(&primary.addr, "fx", "before", 16)
+        .await
+        .unwrap();
+    assert!(matches!(resp, ServerMessage::ProduceAck { .. }));
+    let mut s = TcpStream::connect(&primary.addr).await.unwrap();
+    let resp = send_request(&mut s, demote_msg("default", 1)).await;
+    assert!(
+        matches!(
+            &resp,
+            ServerMessage::DemoteOk {
+                accepted: true,
+                term: 1,
+                ref role,
+            } if role == "fenced"
+        ),
+        "{:?}",
+        resp
+    );
+    expect_error(
+        try_produce(&primary.addr, "fx", "after", 16).await.unwrap(),
+        1016,
+    );
+    let msgs = fetch_all(&primary.addr, "fx", 0, "fx-read").await;
+    assert_eq!(msgs.len(), 1, "fenced 读不受影响");
+    assert!(primary._dir.path().join("cluster.meta").exists());
+}
+
+/// 主节点的 cluster_id 取 `dr.cluster_id`（缺省 "default"）：此前主节点没有配置
+/// cluster_id 的地方，standby 一旦自定义了 cluster_id，围栏就永远对不上
+#[tokio::test]
+async fn tcp_dr_primary_cluster_id_from_config() {
+    let primary = start_test_server_as_dr_primary(&["127.0.0.1"], "prod-a").await;
+    let mut s = TcpStream::connect(&primary.addr).await.unwrap();
+    let resp = send_request(&mut s, demote_msg("default", 1)).await;
+    assert!(
+        matches!(&resp, ServerMessage::DemoteOk { accepted: false, ref role, .. } if role == "primary"),
+        "{:?}",
+        resp
+    );
+    let resp = send_request(&mut s, demote_msg("prod-a", 1)).await;
+    assert!(
+        matches!(&resp, ServerMessage::DemoteOk { accepted: true, ref role, .. } if role == "fenced"),
+        "{:?}",
+        resp
+    );
+}
+
+/// 计划内切换时老主没声明备节点：提升照常，但围栏被老主拒绝——应答里明确提示原因，
+/// 老主仍在接受写入，需要人工处置
+#[tokio::test]
+async fn tcp_promote_without_declared_standby_leaves_old_primary_writable() {
+    let primary = start_test_server().await; // 独立单机：没配 dr.standbys
+    let mut standby = StandbyNode::start(&primary.addr, None).await;
+
+    let mut s = TcpStream::connect(&standby.addr).await.unwrap();
+    let resp = send_request(
+        &mut s,
+        ClientMessage::Promote {
+            reason: "planned switchover (test)".into(),
+        },
+    )
+    .await;
+    match resp {
+        ServerMessage::PromoteOk {
+            term,
+            fenced,
+            message,
+        } => {
+            assert_eq!(term, 1);
+            assert!(!fenced);
+            assert!(message.contains("dr.standbys"), "应提示处置方向: {}", message);
+        }
+        other => panic!("expected PromoteOk, got {:?}", other),
+    }
+
+    // 老主仍可写（未被围栏）
+    let resp = try_produce(&primary.addr, "sw", "still-primary", 16)
+        .await
+        .unwrap();
+    assert!(matches!(resp, ServerMessage::ProduceAck { .. }));
+    assert!(!primary._dir.path().join("cluster.meta").exists());
+
+    let _ = standby.stop_replication().await;
+}
+
 #[tokio::test]
 async fn tcp_promote_planned_switchover_and_fence() {
     // v0.9 计划内切换：Promote 消息 → 提升执行体（term=1）→ 老主可达 →
-    // Demote 送达 → 老主转 fenced 只读；幂等/过时/错集群 Demote 全拒
-    let primary = start_test_server().await;
+    // Demote 送达 → 老主转 fenced 只读；幂等/过时/错集群 Demote 全拒。
+    // 老主必须先声明备节点（dr.standbys）才接受围栏
+    let primary = start_test_server_as_dr_primary(&["127.0.0.1"], "default").await;
     let mut standby = StandbyNode::start(&primary.addr, None).await; // Manual
 
     // 复制 2 条
@@ -3345,6 +3556,7 @@ async fn tcp_quota_rate_limiting() {
         metrics: None,
         replication: None,
         // 生产 1000 B/s（突发容量 5000）、消费 500 B/s（容量 2500）
+        dr: Default::default(),
         quotas: Some(QuotasConfig {
             default: Some(PrincipalQuota {
                 produce_bytes_per_sec: Some(1000),
@@ -3464,6 +3676,7 @@ async fn tcp_quota_per_principal_isolation() {
         },
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: Some(QuotasConfig {
             default: Some(PrincipalQuota {
                 produce_bytes_per_sec: Some(1000), // 容量 5000
@@ -3651,6 +3864,7 @@ async fn backup_online_then_restore_serves_data_and_offsets() {
         auth: qrelay::config::AuthConfig::default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let server2 = start_test_server_with(config2, out).await;
@@ -3740,6 +3954,7 @@ async fn test_max_request_bytes_guards_oversized_frame() {
         auth: qrelay::config::AuthConfig::default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let server = start_test_server_with(config, dir).await;
@@ -4177,6 +4392,7 @@ async fn runtime_run_returns_cleanly_after_shutdown() {
         auth: qrelay::config::AuthConfig::default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let mut runtime = Runtime::new(config).unwrap();

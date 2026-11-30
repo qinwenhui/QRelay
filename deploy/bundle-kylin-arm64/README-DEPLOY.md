@@ -8,7 +8,7 @@
 ## 1. 包内容
 
 ```
-qrelay-1.0.0-kylin-v10-arm64/
+qrelay-1.0.1-kylin-v10-arm64/
 ├── README-DEPLOY.md        本手册
 ├── install.sh              一键安装（建用户/装程序/装配置/装服务/启动/冒烟）
 ├── checks/smoke-test.sh    冒烟测试（可随时单独执行）
@@ -24,7 +24,7 @@ qrelay-1.0.0-kylin-v10-arm64/
 └── MD5SUMS                 校验
 ```
 
-**版本**：QRelay 1.0.0。配套客户端：Java 客户端 [qrelay4j](https://github.com/qinwenhui/qrelay4j)，Rust
+**版本**：QRelay 1.0.1。配套客户端：Java 客户端 [qrelay4j](https://github.com/qinwenhui/qrelay4j)，Rust
 `qrelay-sdk`（本仓库 `sdk/`）。
 
 **关于 aarch64 全静态产物**：不依赖系统 glibc，与内核页大小无关（4K / 64K 页
@@ -58,9 +58,9 @@ qrelay-1.0.0-kylin-v10-arm64/
 
 ```bash
 # ① 校验下载的压缩包（同目录下的 .md5 文件）并解包
-md5sum -c qrelay-1.0.0-kylin-v10-arm64.tar.gz.md5
-tar xzf qrelay-1.0.0-kylin-v10-arm64.tar.gz
-cd qrelay-1.0.0-kylin-v10-arm64
+md5sum -c qrelay-1.0.1-kylin-v10-arm64.tar.gz.md5
+tar xzf qrelay-1.0.1-kylin-v10-arm64.tar.gz
+cd qrelay-1.0.1-kylin-v10-arm64
 md5sum -c MD5SUMS                    # 校验包内文件
 
 # ② 安装 + 开机自启 + 启动 + 自动冒烟
@@ -250,13 +250,14 @@ systemctl start qrelay
 | `auth.tokens[]`（`token` / `principal` / `allow`） | 未配置 | 空 | token → 身份 → 规则（`op:resource:pattern`）；**可热重载** | 开启认证时配置 |
 | `metrics.bind_address` | `127.0.0.1:16369` | 不启用 | Prometheus 指标端点（无认证） | 远程采集时改内网 IP |
 
-### replication / quotas（本包均未启用）
+### replication / dr / quotas（本包均未启用）
 
 | 配置项 | 缺省 | 作用 | 何时启用 |
 |---|---|---|---|
 | `replication.primary_address` / `token` / `cluster_id` | 无 | 配置后本节点作为**灾备 standby** 从 primary 拉取复制 | 需要主备时；见 docs/07 |
 | `replication.failover` / `failover_timeout_secs` / `failover_max_lag_msgs` | `manual` / 30 / 100 万 | 自动提升开关与判定阈值 | 需要无人值守切换时设 `auto` |
 | `replication.poll_interval_ms` / `discover_interval_ms` / `offsets_interval_ms` / `fetch_max_bytes` | 100 / 2000 / 5000 / 4MB | 复制轮询、发现、位点同步间隔与窗口 | 窄带宽链路调小 `fetch_max_bytes` |
+| `dr.standbys` / `dr.cluster_id` | 无 / `default` | 声明本节点是灾备**主**：只有列表内地址可以围栏本节点 | 主备部署时在主节点配置备节点地址；见 docs/07 |
 | `quotas.default` / `quotas.principals` | 不启用 | 按身份 × 方向的令牌桶（速率 B/s，容量 = 速率 × 5s），不足回 1017 | 多业务共用、需防止一方打满时 |
 
 **容量规划速查**
@@ -344,6 +345,9 @@ net.core.wmem_max = 67108864
    `tls(true)`。
 3. **防火墙**：只对业务网段开放 15367；指标端口 16369 不对外的。
 4. **运行用户**：服务以非 root 的 `qrelay` 用户运行，配置文件权限 600。
+5. **主备部署**：在主节点配置 `dr.standbys` 声明备节点地址——只有声明过的主备成员才
+   接受围栏（`demote`），独立单机一律拒绝；未启用认证时能连上备节点的客户端仍然可以
+   触发一次切换，所以主备部署建议开启认证。
 
 ---
 

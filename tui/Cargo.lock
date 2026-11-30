@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "qrelay"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "qrelay-sdk"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "qrelay",
  "rustls",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "qrelay-tui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "clap",

@@ -149,8 +149,10 @@ groups:
 | qrelay_replication_connected=0 | standby 连不上 primary | 查 primary 存活/网络/token；退避重连自动恢复，无需重启 |
 | 复制 lag 持续不降 | `qrelay_replication_lag_messages` 走势 | 查带宽（fetch_max_bytes/压缩是否协商成功——日志有 COMPRESSION 降级提示）；错峰追赶 |
 | 出现双主（两台都在写） | 提升窗口内老主未收到围栏 | 立即停一台写入侧；强一致场景上 VIP/网关外部仲裁（docs/07 §7） |
-| 节点被 fenced 只读（写入 1016） | `qrelay_cluster_role{role="fenced"}`=1；`{data_dir}/cluster.meta` 里 role=fenced | **在主备关系里**：按灾备手册 §4.2C 处置（确认新主后清数据重做 standby）。**独立单机被误围栏**（没有 standby，或有人误发了 demote）：停服务 → 删除 `cluster.meta` → 启动，数据不受影响；**切勿**对唯一数据副本执行清数据流程 |
+| 节点被 fenced 只读（写入 1016） | `qrelay_cluster_role{role="fenced"}`=1；`{data_dir}/cluster.meta` 里 role=fenced | **在主备关系里**：按灾备手册 §4.2C 处置（确认新主后清数据重做 standby）。**独立单机被误围栏**（通常是旧版本被误发 demote 留下的；现行版本的独立单机不接受围栏）：停服务 → 删除 `cluster.meta` → 启动，数据不受影响；**切勿**对唯一数据副本执行清数据流程 |
 | 自动提升没触发 | failover: manual？lag 超护栏？ | 日志 grep "提升"；护栏触发会有 1 分钟限频告警 |
+| 切换/提升后老主仍在接受写入（`fenced=false`） | 老主拒绝了围栏：`dr.standbys` 没列出备节点地址，或两侧 `cluster_id` 不一致 | **立即停掉老主进程**（避免双写）；修正老主 `dr` 配置后按灾备手册 §4.2C 重做 standby |
+| 日志出现「拒绝围栏」 | 有客户端向本节点发了 `demote` 但被拒：本节点是独立单机，或来源不在 `dr.standbys` 内 | 非预期即为可疑请求，按来源地址排查；灾备切换失败见上一行 |
 
 ---
 

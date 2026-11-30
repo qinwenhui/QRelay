@@ -913,8 +913,12 @@ pub async fn execute_promotion(
             role,
         })) => {
             fenced = false;
+            // 拒绝的常见原因：老主没把自己声明成主备成员（dr.standbys 为空或不含
+            // 本节点地址）、两侧 cluster_id 不一致。此时本节点已是主而老主仍接受写入，
+            // 必须人工处置——把提示写到调用方看得到的地方（CLI failover / PromoteOk）
             format!(
-                "老主拒绝围栏（其 term {}, role={}）——疑似配置异常，人工核查",
+                "老主拒绝围栏（其 term {}, role={}）——核对老主 dr.standbys 是否含本节点地址、\
+                 cluster_id 是否一致；老主仍在接受写入，须立即人工处置",
                 term, role
             )
         }

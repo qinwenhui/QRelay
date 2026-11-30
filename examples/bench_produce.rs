@@ -89,6 +89,7 @@ async fn main() {
         auth: qrelay::config::AuthConfig::default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
 

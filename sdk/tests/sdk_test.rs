@@ -48,6 +48,7 @@ async fn start_server_full(auth: Option<AuthConfig>, segment_size: u64) -> TestS
         auth: auth.unwrap_or_default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
 
@@ -406,6 +407,7 @@ async fn spawn_server_at(port: u16, data_dir: &str) -> RestartableServer {
         auth: AuthConfig::default(),
         metrics: None,
         replication: None,
+        dr: Default::default(),
         quotas: None,
     };
     let addr = config.server.bind_address.clone();

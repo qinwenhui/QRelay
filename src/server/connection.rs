@@ -265,7 +265,6 @@ pub trait ConnectionHandler: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Context as _;
 
     #[test]
     fn internal_error_code_distinguishes_io_failures() {

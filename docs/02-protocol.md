@@ -907,6 +907,11 @@ stats 为空数组（no-op，不是错误）。老服务端收到 → 1007，连
 | term | integer | ✅ | 新主的仲裁 term；不高于本地 term 即拒绝（过时/回放，幂等安全） |
 | new_primary | string | ✅ | 新主地址（信息字段，记日志便于运维定位） |
 
+> **老主只在声明过自己是主备成员时才接受围栏**：配置了 `replication`（standby，或由 standby
+> 提升而来），或配置了 `dr.standbys`；后者还要求 `Demote` 所在连接的对端 IP 在列表内
+> （`new_primary` 只是信息字段，不参与判定）。不满足时返回 `demote_ok{accepted:false}`，
+> 本节点角色与可写性都不变——独立单机因此不会被任意客户端围栏。
+
 **Broker 响应**（恒有应答——拒绝也是应答，调用方据此区分"过时/错集群"与"未送达"）：
 
 ```json

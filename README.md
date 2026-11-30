@@ -1,7 +1,7 @@
 # QRelay
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.0.0-green.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.1-green.svg)](CHANGELOG.md)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](Cargo.toml)
 
 **QRelay 是一个单机超高性能的消息中继（message relay）**：上游把事件写进来，
@@ -88,6 +88,8 @@ $CLI consume orders -g etl --from-beginning --max 1
 > **安全**：`config.yaml` 缺省监听所有网卡且**不启用认证**——能连上端口的客户端可以执行
 > 全部操作（包括管理类操作）。请只在受信网络内这样使用；跨网段或对外暴露时启用认证与
 > ACL（[config-auth-example.yaml](config-auth-example.yaml)、[用户指南](docs/03-user-guide.md) §5）。
+> 主备复制中的主节点还要用 `dr.standbys` 声明备节点，只有声明的地址才能对它发起围栏
+> （独立单机一律拒绝围栏），见[灾备与仲裁](docs/07-disaster-recovery.md)。
 
 ## 客户端
 
@@ -95,7 +97,7 @@ $CLI consume orders -g etl --from-beginning --max 1
 
 ```toml
 [dependencies]
-qrelay-sdk = { git = "https://github.com/qinwenhui/QRelay", tag = "v1.0.0" }
+qrelay-sdk = { git = "https://github.com/qinwenhui/QRelay", tag = "v1.0.1" }
 ```
 
 ```rust

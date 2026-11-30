@@ -1,6 +1,6 @@
 [package]
 name = "qrelay"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 authors = ["qinwh"]
 description = "QRelay - 单机超高性能消息中继：追加写日志持久化、拉模式消费、消费组与位点管理，单二进制零依赖"

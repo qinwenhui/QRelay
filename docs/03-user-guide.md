@@ -191,6 +191,16 @@ log:
 
 standby 只读（写类消息 1016），完整灾备手册见 [docs/07](./07-disaster-recovery.md)。
 
+#### Dr 配置（可选——本节点是主备复制中的主时配置）
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| dr.standbys | list | - | 本节点的备节点地址（IP 或 IP:端口，只比对 IP，不支持主机名）。配置后只有列表内地址可以围栏本节点；留空 = 不限来源 |
+| dr.cluster_id | string | "default" | 须与 standby 的 `replication.cluster_id` 一致 |
+
+没配 `replication` 也没配 `dr.standbys` 的节点是独立单机，拒绝一切围栏（`demote`）请求。
+
+
 #### Quotas 配置（可选——不配置则完全不启用、零开销）
 
 | 配置项 | 类型 | 默认值 | 说明 |
@@ -237,7 +247,7 @@ kill -HUP <qrelay_pid>
 | `log.level` | 立即换新级别（tracing reload，无需重启；RUST_LOG 只在启动时优先） |
 | `auth.tokens` | token 表整体换新：新增 token 立即可 AUTH；**被撤销 token 的在线会话立即失效**（连接保持，下一条消息回 1012，客户端可用新 token 重新 AUTH）——轮换泄漏 token 的核心诉求；保留 token 的会话不动 |
 
-其余段（server/storage/retention/metrics/replication/quotas）变更**需重启**
+其余段（server/storage/retention/metrics/replication/quotas/dr）变更**需重启**
 ——运行期换监听端口/存储路径/复制拓扑的语义不安全，日志会提示。新配置
 解析或校验失败时保持原配置原样不动。`auth.enabled` 开关本身也不支持热更
 （开关变更必然伴随重启计划）。
@@ -840,7 +850,7 @@ server:
 
 ### 6.0 灾备部署（v0.7.0 / v0.9.0 自动仲裁）
 
-需要整机故障接管能力时，另备一台节点运行同版本 qrelay，配置增加 `replication:` 段即成 standby（以普通消费者身份从主库异步拉取全量日志，主库零改动；**standby 只读**——写类消息 1016）：
+需要整机故障接管能力时，另备一台节点运行同版本 qrelay，配置增加 `replication:` 段即成 standby（以普通消费者身份从主库异步拉取全量日志，主库复制路径零改动、只需用 `dr.standbys` 声明备节点；**standby 只读**——写类消息 1016）：
 
 ```yaml
 replication:
@@ -852,6 +862,7 @@ replication:
   failover_max_lag_msgs: 1000000
 ```
 
+- **主节点先声明备节点**：primary 配置 `dr.standbys: ["10.0.0.13"]`（备节点地址），否则切换后老主不会被围栏；
 - 主侧 `qrelay_consumer_lag{group="__replicator"}` 即复制滞后，稳态亚秒级；
 - **计划内切换（v0.9 推荐）**：`qrelay-cli --address <standby> failover -r "原因"` → 提升 + 自动围栏老主（老主转只读）→ 客户端改指向；
 - **自动失败切换**：`failover: auto` 时老主失联超过 `failover_timeout_secs`（数据级健康判定 + 滞后护栏）standby 自行提升并尽力 fence 老主；
