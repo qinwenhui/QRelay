@@ -1,0 +1,50 @@
+# 灾备 standby 节点配置示例（v0.7.0）
+# 复制：以普通消费者身份从 primary 拉取全量日志（见 docs/07-disaster-recovery.md）
+# 提升（failover）：删除 replication: 段重启即成独立主
+
+server:
+  bind_address: "0.0.0.0:16379"
+  max_connections: 200
+  # TLS 双监听可选（与主库同构）：
+  # tls:
+  #   bind_address: "0.0.0.0:16479"
+  #   cert_path: "certs/server.crt"
+  #   key_path: "certs/server.key"
+
+storage:
+  data_dir: "/var/lib/qrelay-standby"
+  segment_size: 268435456
+  sync_write: false
+  index_interval: 1000
+  flush_interval_ms: 1000
+  disk_watermark_percent: 90       # 与主库同规格：磁盘水位防护必须开
+
+retention:
+  max_age_ms: 604800000
+  max_bytes: 10737418240
+
+# 认证（对消费者/接管后生效；与主库同构即可）
+# auth:
+#   enabled: true
+#   tokens:
+#     - name: "consumer-a"
+#       token: "change-me-standby-token"
+#   acl:
+#     - "read:topic:*"
+#     - "all:group:*"
+
+log:
+  level: "info"
+
+metrics:
+  bind_address: "127.0.0.1:16380"  # 无认证端点，绑内网/回环
+
+# ============ 灾备复制（standby 标志性配置） ============
+replication:
+  primary_address: "10.0.0.14:16377"  # primary 地址（明文或 TLS 端口）
+  # token: "replicator-token"            # primary 启用认证时必填
+  #                                        # 需 read:topic:* + read/write:group:__replicator + admin:cluster:*
+  poll_interval_ms: 100                   # 追平后空转轮询节奏
+  discover_interval_ms: 2000              # 新 topic / 分区扩容发现
+  offsets_interval_ms: 5000               # 消费组位点同步
+  fetch_max_bytes: 4194304                # 单次 FETCH 窗口；高延迟链路建议调大

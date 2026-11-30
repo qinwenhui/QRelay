@@ -1,0 +1,163 @@
+# =============================================================================
+# QRelay 全字段配置示例（v0.9.1）
+#
+# 本文件列全 8 个顶层段的所有可配置字段，带缺省值与单位——部署时按需
+# 拷贝删减。最小可启动配置只需 server + storage 两段：
+#
+#   server:  { bind_address: "0.0.0.0:15367", max_connections: 1024 }
+#   storage: { data_dir: /data/qrelay, segment_size: 1073741824 }
+#
+# 配置加载顺序：--config/-c 旗标 = 位置参数 > QRELAY_CONFIG 环境变量 >
+# 缺省 ./config.yaml。未知字段启动时打 warning（拼写检查）；热重载
+# （Unix: kill -HUP）只生效 log.level 与 auth.tokens 两处，其余段需重启。
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# server —— 监听与连接（必填段）
+# ---------------------------------------------------------------------------
+server:
+  # 明文 TCP 监听地址（必填）。host:port，支持主机名。
+  bind_address: "0.0.0.0:15367"
+  # 最大并发连接数（必填）。超出后新连接被拒绝；0 = 不限制。
+  max_connections: 1024
+
+  # 单请求帧上限，字节（可选，缺省 67108864 = 64MB 协议绝对上限）。
+  # 服务端每条连接最多缓冲一帧——最坏在途内存 ≈ max_connections ×
+  # max_request_bytes × ~3（解码/编码缓冲）。嵌入式等小内存部署按可用
+  # 内存反推调小（如 34MB 板、16 连接 → 262144 即 256KB）。超限帧
+  # 回 1007（错误信息含上限值）并关闭连接，客户端应改小批量。
+  # 有效范围 1..=67108864；0 或更大值启动时校验报错。
+  max_request_bytes: 67108864
+
+  # TLS 双监听（可选，v0.6）。配置后额外监听一个 TLS 端口（rustls）；
+  # 上面的明文端口行为不变——按需只留 TLS（bind_address 走内网管理面）。
+  # 证书/私钥为 PEM 格式，路径相对进程工作目录。
+  tls:
+    bind_address: "0.0.0.0:15400"
+    cert_file: "certs/server.crt"
+    key_file: "certs/server.key"
+
+# ---------------------------------------------------------------------------
+# storage —— 存储引擎（必填段）
+# ---------------------------------------------------------------------------
+storage:
+  # 数据目录（必填）。不存在会自动创建。布局：topics/<topic>/<partition>/<起始 offset>.log
+  # （同名 .idx / .tidx 为稀疏索引 / 时间索引），offsets/<topic>/<group>/<partition>.offset
+  # （消费组位点）。
+  data_dir: "/data/qrelay"
+  # 单 segment 大小（必填，单位：字节）。写满滚动新段；如 1GB=1073741824。
+  segment_size: 1073741824
+  # 每条写入都 fsync（缺省 false）。false = write() 进 page cache 即应答，
+  # 断电丢失窗口由下面的 flush_interval_ms 收敛；要"每条掉电不丢"用
+  # 客户端 acks=2（按请求 fsync），比全局 sync_write 灵活。
+  sync_write: false
+  # 稀疏索引间隔：每多少条消息写一个 .idx slot（缺省 1000）。
+  index_interval: 1000
+  # 后台周期 flush 间隔毫秒（缺省 1000；0 = 禁用周期 flush，关停时仍会
+  # 最终 flush）。
+  flush_interval_ms: 1000
+  # 磁盘水位百分比（缺省 90；0 = 禁用）。数据盘使用率超过后拒绝新写入
+  # （1015），读不受影响。
+  disk_watermark_percent: 90
+  # 后台自动压实间隔秒（缺省 0 = 关）。仅对 compact topic 生效。
+  compact_interval_secs: 0
+  # 墓碑保留期毫秒（缺省 86400000 = 24h）。压实时超过该龄的墓碑被物理
+  # 删除；此前保留供消费端读到删除事件。
+  compact_delete_retention_ms: 86400000
+
+# ---------------------------------------------------------------------------
+# retention —— 保留策略（可选段，整段可缺省）
+# ---------------------------------------------------------------------------
+retention:
+  # segment 最大保留时长毫秒（缺省 604800000 = 7 天；0 = 不限）。
+  max_age_ms: 604800000
+  # 单**分区**最大保留字节（缺省 10737418240 = 10GB；0 = 不限）：分区内
+  # segment 总大小超过后从最旧的非活跃段开始删（活跃段永不删）。磁盘容量
+  # 按 分区数 × max_bytes 估算（4 分区 topic 缺省最多占 ~40GB）。
+  max_bytes: 10737418240
+
+# ---------------------------------------------------------------------------
+# log —— 日志（可选段）
+# ---------------------------------------------------------------------------
+log:
+  # 日志级别（缺省 "info"；可选 trace/debug/info/warn/error，也支持
+  # tracing 指令如 "qrelay=debug,info"）。启动时 RUST_LOG 环境变量优先
+  # 于本值；SIGHUP 热重载一律换成本值。
+  level: "info"
+
+# ---------------------------------------------------------------------------
+# auth —— 认证 + ACL（可选段；enabled 缺省 false = 零开销全放行）
+# ---------------------------------------------------------------------------
+auth:
+  enabled: true
+  # token 凭据表：token → 身份 + 允许规则。
+  # 规则格式 "op:resource:pattern"：
+  #   op ∈ read|write|admin|all；resource ∈ topic|group|cluster|all
+  #   pattern = * / prefix* / 精确名（拒绝中缀星号）
+  # 热重载（SIGHUP）支持整体换表；被撤销 token 的在线会话立即失效
+  # （回 1012，可用新 token 重新 AUTH）。enabled 开关本身不支持热更。
+  tokens:
+    - token: "change-me-cdc-producer"          # 建议部署时换成随机长串
+      principal: "cdc-producer"                # 身份名（日志/配额键）
+      allow:
+        - "write:topic:orders-*"             # 写 orders- 前缀 topic
+        - "read:topic:*"                     # 读任意 topic
+        - "read:group:flink-cg"              # 加入消费组 flink-cg
+        - "write:group:flink-cg"             # 提交该组位点
+    - token: "change-me-admin"
+      principal: "ops"
+      allow:
+        - "all:all:*"                        # 管理员全权限
+
+# ---------------------------------------------------------------------------
+# metrics —— Prometheus 指标导出（可选段；不配置 = 完全不启用）
+# 注意：这是顶层段，不是 server 的子段！
+# 端点本身无认证——务必绑内网地址或用防火墙限制。
+# ---------------------------------------------------------------------------
+metrics:
+  bind_address: "127.0.0.1:16369"
+
+# ---------------------------------------------------------------------------
+# replication —— 灾备复制（可选段；配置后本节点作为 standby 运行）
+# 不配置 = 独立单机模式。提升语义与运维手册见 docs/07。
+# ---------------------------------------------------------------------------
+replication:
+  # primary 地址（必填，host:port）。
+  primary_address: "10.0.0.14:15367"
+  # primary 启用认证时的 token（需 read:topic:* + read/write:group:__replicator
+  # + admin:cluster:*）。
+  token: "replication-token"
+  # 集群标识（缺省 "default"）：主备两侧必须一致，仲裁消息校验用。
+  cluster_id: "default"
+  # 拉空后轮询间隔毫秒（缺省 100）。
+  poll_interval_ms: 100
+  # topic 发现场间隔毫秒（缺省 2000）：发现新题/分区扩容。
+  discover_interval_ms: 2000
+  # 消费组位点同步间隔毫秒（缺省 5000）。
+  offsets_interval_ms: 5000
+  # 单次 FETCH max_bytes（缺省 4194304 = 4MB）。窄带宽链路可调小。
+  fetch_max_bytes: 4194304
+  # 提升模式（缺省 manual）：manual = 人工（Promote 消息/删段重启）；
+  # auto = primary 不可达超时后自动提升（term+1 落盘 + 尽力 fence 老主）。
+  failover: manual
+  # 自动提升判定时长秒（缺省 30；failover: auto 时生效）。
+  failover_timeout_secs: 30
+  # 自动提升允许的最大滞后条数（缺省 1000000；0 = 不设限）。
+  failover_max_lag_msgs: 1000000
+
+# ---------------------------------------------------------------------------
+# quotas —— 流量配额（可选段；不配置 = 完全不启用）
+# 令牌桶：速率 B/s，容量 = 速率 × 5s（允许突发）；不足立即 1017 拒绝。
+# 维度独立：只配生产不影响消费。__replicator 的复制拉取不受配额影响。
+# 不支持热重载（调整需重启）。
+# ---------------------------------------------------------------------------
+quotas:
+  # 未命中 principals 的身份使用的限额（含未认证的匿名流量）。
+  default:
+    produce_bytes_per_sec: 10485760    # 10 MB/s（缺省不配 = 不限）
+    # fetch_bytes_per_sec: 10485760
+  # 按身份名覆盖（与 auth.tokens[].principal 对应）。
+  principals:
+    cdc-producer:
+      produce_bytes_per_sec: 104857600   # 100 MB/s
+      fetch_bytes_per_sec: 209715200     # 200 MB/s

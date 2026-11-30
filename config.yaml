@@ -1,0 +1,20 @@
+# QRelay 配置
+
+server:
+  # 监听地址。缺省不启用认证：能连上端口的客户端可执行全部操作，请只在受信网络内暴露，
+  # 或参照 config-auth-example.yaml 启用认证与 ACL。
+  bind_address: "0.0.0.0:15367"
+  max_connections: 1000
+
+storage:
+  data_dir: "tmp/storage"
+  segment_size: 1073741824   # 1GB per segment
+  sync_write: false          # 异步刷盘
+  index_interval: 1000        # 每 1000 条消息创建一个索引 slot
+
+retention:
+  max_age_ms: 604800000      # 7天
+  max_bytes: 10737418240     # 10GB per 分区
+
+log:
+  level: "info"

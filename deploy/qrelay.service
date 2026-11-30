@@ -1,0 +1,26 @@
+# /etc/systemd/system/qrelay.service
+# QRelay CDC Message Relay —— 完整说明见 docs/08-deployment-guide.md §4
+[Unit]
+Description=QRelay CDC Message Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qrelay
+Group=qrelay
+ExecStart=/opt/qrelay/bin/qrelay -c /etc/qrelay/config.yaml
+Restart=on-failure
+RestartSec=5
+# 优雅关停用 SIGINT：服务端只处理 SIGINT / SIGHUP，SIGTERM 是默认动作——
+# 进程直接终止，不走"回收连接 + 最终 flush"。SIGINT 后回收连接（最长 5s）
+# + 最终 flush；预留余量，超时强杀（强杀安全：段文件有 CRC32 撕裂尾自动截断）
+KillSignal=SIGINT
+TimeoutStopSec=30
+LimitNOFILE=100000
+# 日志走 journald（journalctl -u qrelay）；要落文件见 docs/08 §5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

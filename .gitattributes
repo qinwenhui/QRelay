@@ -1,0 +1,14 @@
+# Windows 开发 + Linux 运行：脚本与配置必须保持 LF，
+# 否则 git archive / checkout（autocrlf）导出的文件带 \r 无法在 Linux 执行
+*.sh   text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf
+# v1.0.0 实测坑：autocrlf=true 下 git archive 对无 attr 文本文件
+# 做 LF→CRLF 转换——Cargo.toml 进包带 \r，构建脚本 sed 提取版本号尾随 CR，
+# dist 目录名带不可见 \r。Rust 源文件/清单一律锁 LF（编译器虽容忍 CRLF，
+# 但任何进 shell 变量的提取都可能踩同坑）
+*.rs        text eol=lf
+*.toml      text eol=lf
+Cargo.lock  text eol=lf
+*.md        text eol=lf
+*.tsv       text eol=lf

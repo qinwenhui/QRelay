@@ -1,0 +1,93 @@
+[package]
+name = "qrelay"
+version = "1.0.0"
+edition = "2021"
+authors = ["qinwh"]
+description = "QRelay - 单机超高性能消息中继：追加写日志持久化、拉模式消费、消费组与位点管理，单二进制零依赖"
+license = "MIT"
+repository = "https://github.com/qinwenhui/QRelay"
+readme = "README.md"
+keywords = ["message-relay", "cdc", "messaging", "event-stream", "log-storage"]
+categories = ["database-implementations", "network-programming", "concurrency"]
+
+[features]
+# 全局分配器二选一：缺省 mimalloc；jemalloc 为 A/B 开关（服务端二进制生效，
+# examples/bench 自带声明不受影响）。cargo build --release --features jemalloc
+jemalloc = ["dep:tikv-jemallocator"]
+
+[dependencies]
+# 异步运行时
+tokio = { version = "1.35", features = ["full"] }
+
+# 错误处理
+anyhow = "1.0"
+
+# 序列化
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+serde_yaml = "0.9"
+
+# 日志
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# 字节处理
+bytes = "1.5"
+
+# 异步 trait
+async-trait = "0.1"
+
+# 时间处理
+chrono = { version = "0.4", features = ["serde"] }
+
+# 字节序
+byteorder = "1.5"
+
+# TTY 检测
+atty = "0.2"
+
+# 内存映射
+memmap2 = "0.9"
+
+# 套接字配置
+socket2 = "0.5"
+
+# CRC32 硬件加速（x86 SSE4.2 / ARMv8 CRC 指令，运行时自动检测，软件回退为 slice-by-8）
+crc32fast = "1"
+
+# 全局分配器：高并发小对象（消息帧 Vec/Bytes）分配比系统 malloc 快且抗碎片
+# 注意：含 C 源码（cc crate 编译）。mimalloc v2.1+/v3 需 gcc 4.9+（stdatomic.h /
+# -Wno-error=date-time），CentOS 7 默认 gcc 4.8 编不过——构建时用 devtoolset：
+#   CC=/opt/rh/devtoolset-11/root/usr/bin/gcc cargo build --release
+# 仅构建期约束：mimalloc 静态链入二进制，产物在 CentOS 7 上正常部署运行。
+mimalloc = "0.1"
+
+# 可选全局分配器 jemalloc（A/B 开关，见 [features]；缺省仍为 mimalloc）。
+# 同样含 C 源码（jemalloc 5.3，cc crate 编译）。注意两点风险（换缺省前必须
+# 实测）：① jemalloc 编译期假定系统页大小，aarch64 的 64K 页内核上会直接
+# abort；② musl / armv7 交叉构建与 34MB 内存板子的元数据/回收开销未验证。
+tikv-jemallocator = { version = "0.6", optional = true }
+
+# TLS（v0.6）：rustls（ring provider，纯 Rust + 硬件加速，无 OpenSSL 依赖；
+# ring 同样需 devtoolset gcc 编 C 源码，与 mimalloc 同一构建约束）
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+
+# 磁盘水位（v0.6）：statvfs / GetDiskFreeSpaceEx 跨平台剩余空间查询
+fs2 = "0.4"
+
+# 传输压缩（v0.8）：纯 Rust LZ4 block 实现（无 C 依赖、无 unsafe 块），
+# 解压 2–4 GB/s——用于二进制线格式 0x0E/0x0F 记录块压缩（灾备链路）
+lz4_flex = "0.11"
+
+[dev-dependencies]
+tokio-test = "0.4"
+tempfile = "3.8"
+# TLS 集成测试用自签证书（仅测试期生成，运行时不需要）
+rcgen = "0.13"
+
+# 全量 LTO + 单 codegen unit：跨 crate 内联（crc32fast/serde_json 热路径进本 crate 调用点）
+[profile.release]
+lto = "fat"
+codegen-units = 1

@@ -1,0 +1,80 @@
+# QRelay v0.6 安全配置示例（认证 + ACL + TLS + 磁盘水位）
+#
+# 全部为可选能力，默认关闭（auth.enabled: false / 无 server.tls /
+# disk_watermark_percent: 90）——既有部署升级无感。
+# 使用方式：cp config-auth-example.yaml my.yaml && 按需修改 && ./qrelay my.yaml
+
+server:
+  bind_address: "0.0.0.0:15367"
+  max_connections: 1000
+
+  # TLS 双监听（可选）：配置后额外监听一个 TLS 端口，明文端口行为不变。
+  # 证书/私钥为 PEM 格式；生成自签证书（内网/测试）：
+  #   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  #     -keyout server-key.pem -out server-cert.pem \
+  #     -subj "/CN=qrelay.local" -addext "subjectAltName=DNS:qrelay.local,IP:10.0.0.5"
+  # 客户端：qrelay-cli --tls --tls-insecure ...（自签）
+  #         或把 server-cert.pem 加入信任链后 --tls（校验主机名）
+  # tls:
+  #   bind_address: "0.0.0.0:15368"
+  #   cert_file: "server-cert.pem"
+  #   key_file: "server-key.pem"
+
+storage:
+  data_dir: "tmp/storage"
+  segment_size: 1073741824   # 1GB per segment
+  sync_write: false          # 异步刷盘
+  index_interval: 1000        # 每 1000 条消息创建一个索引 slot
+  disk_watermark_percent: 90  # 数据盘使用率 ≥90% 拒绝新写入（错误 1015，读不受影响）；0 = 禁用
+
+# 认证与 ACL（v0.6）。enabled: false 时整层短路零开销。
+# 连接的第一个消息必须是 AUTH：{"type":"auth","token":"..."}，
+# 未认证的其他消息返回 1012（连接保持，可补发），错 token 返回 1013，
+# 认证通过但规则不匹配返回 1014。
+auth:
+  enabled: true
+  tokens:
+    # CDC 生产者：只许写 orders- 前缀的 topic
+    - token: "change-me-producer-token"
+      principal: "cdc-producer"
+      allow:
+        - "write:topic:orders-*"
+    # Flink 消费组：读任意 topic + 使用/提交 flink-cg 组进度
+    - token: "change-me-consumer-token"
+      principal: "flink"
+      allow:
+        - "read:topic:*"
+        - "read:group:flink-cg"
+        - "write:group:flink-cg"
+    # 运维：全权限（建题/列举/读写）
+    - token: "change-me-admin-token"
+      principal: "ops"
+      allow:
+        - "all:all:*"
+
+# 指标导出（v0.6.1，可选）：配置后启动 Prometheus exposition 端点
+# （GET /metrics，text format 0.0.4）。端口冲突不致命——数据面照常服务。
+# 注意：该端点无认证，绑内网地址或用防火墙限制访问。
+# metrics:
+#   bind_address: "0.0.0.0:15401"
+
+# 流量配额（v0.9，可选）：按 principal × 方向的字节速率令牌桶。
+# 不配置 = 完全不启用（热路径零开销）。容量 = 速率 × 5s（允许短时突发），
+# 令牌不足立即 1017（客户端自行退避重试）。auth 未启用时全部流量合并为
+# 匿名桶（default 限额）；身份缺某维度回退 default，两边都没配 = 不限。
+# __replicator（灾备复制）走内部路径天然豁免。
+# quotas:
+#   default:                      # 匿名与未命中身份的回退限额
+#     produce_bytes_per_sec: 1048576    # 1 MB/s
+#   principals:
+#     cdc-producer:                 # 对应 auth.tokens[].principal
+#       produce_bytes_per_sec: 10485760 # 10 MB/s
+#     flink:
+#       fetch_bytes_per_sec: 4194304    # 4 MB/s（生产不限）
+
+retention:
+  max_age_ms: 604800000      # 7天
+  max_bytes: 10737418240     # 10GB per topic
+
+log:
+  level: "info"

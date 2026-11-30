@@ -1,0 +1,25 @@
+[package]
+name = "qrelay-tui"
+version = "1.0.0"
+edition = "2021"
+authors = ["qinwh"]
+description = "QRelay TUI - 运维监控终端界面（ratatui）：总览/Topic/消费组/事件流"
+license = "MIT"
+repository = "https://github.com/qinwenhui/QRelay"
+
+[dependencies]
+# 官方 SDK：管理面（AUTH/TLS/压缩白拿），复用协议层
+qrelay-sdk = { path = "../sdk" }
+
+# 异步运行时（数据轮询）
+tokio = { version = "1.35", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+
+# TUI 框架 + 终端后端
+ratatui = "0.29"
+crossterm = "0.28"
+
+# 参数解析（--token 可经 QRELAY_TOKEN 环境变量，与 CLI 一致）
+clap = { version = "4.4", features = ["derive", "env"] }
+
+# 错误处理
+anyhow = "1.0"

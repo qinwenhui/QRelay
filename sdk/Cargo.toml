@@ -1,0 +1,30 @@
+[package]
+name = "qrelay-sdk"
+version = "1.0.0"
+edition = "2021"
+authors = ["qinwh"]
+description = "QRelay 官方 Rust 客户端 SDK——生产者/消费者/管理面，二进制热路径 + 长轮询 + 自动提交 + 可选 LZ4 传输压缩"
+license = "MIT"
+repository = "https://github.com/qinwenhui/QRelay"
+
+[dependencies]
+# 服务端 crate：复用协议层（编解码/消息类型/binfmt 构建器），不依赖服务端运行时
+qrelay = { path = ".." }
+
+# 异步运行时
+tokio = { version = "1.35", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+
+# 序列化（ProduceBatch 借用路径 / JSON 冷路径）
+serde_json = { version = "1.0", features = ["raw_value"] }
+
+# TLS 客户端（与服务端同栈：rustls + ring）
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.7"
+
+[dev-dependencies]
+tokio = { version = "1.35", features = ["full"] }
+tempfile = "3.8"
+
+[[example]]
+name = "quickstart"

@@ -1,0 +1,41 @@
+# Cargo 构建产物（/target-linux 为交叉构建用的独立产物目录）
+/target/
+*/target/
+/target-linux/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.pyc
+
+# IDE 与本地工具
+.idea/
+.vscode/
+.claude/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+nul
+
+# 本地配置（可能含密钥）
+config.local.yaml
+.env
+
+# 日志
+*.log
+logs/
+
+# 数据目录（应放在独立的数据盘上）
+data/
+
+# 发布产物与本地工作目录
+/dist/
+/drill/
+/tmp/
+/server.log
+/banner_test.txt
+*.tmp
+*.bak

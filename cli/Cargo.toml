@@ -1,0 +1,43 @@
+[package]
+name = "qrelay-cli"
+version = "1.0.0"
+edition = "2021"
+authors = ["qinwh"]
+description = "QRelay CLI - Command line tool for QRelay message broker"
+license = "MIT"
+repository = "https://github.com/qinwenhui/QRelay"
+
+[dependencies]
+# CLI 解析（env 特性：--token 可经 QRELAY_TOKEN 环境变量传入）
+clap = { version = "4.4", features = ["derive", "env"] }
+
+# 异步运行时
+tokio = { version = "1.35", features = ["full"] }
+
+# 序列化
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# 字节处理
+bytes = "1.5"
+
+# 错误处理
+anyhow = "1.0"
+
+# 内部依赖 - 复用协议和消息类型
+qrelay = { path = ".." }
+
+# UUID 生成
+uuid = { version = "1.6", features = ["v4"] }
+
+# 时间处理
+chrono = "0.4"
+
+# TLS 客户端（v0.6，与服务端同栈：rustls + ring）
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.7"
+
+[profile.release]
+opt-level = 3
+lto = true
